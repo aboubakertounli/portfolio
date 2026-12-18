@@ -4,6 +4,8 @@ image:
   repository: acrportfolio81785.azurecr.io/portfolio
   tag: "6"
 
+mailSecretName: portfolio-mail
+
 service:
   type: LoadBalancer
   port: 80

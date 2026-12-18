@@ -1,0 +1,148 @@
+# New CD pipeline. It has not been run.
+# Starts after the CI pipeline publishes an image, deploys that image to staging,
+# then waits for the production environment approval before deploying the same tag.
+
+trigger: none
+
+resources:
+  pipelines:
+    - pipeline: ci
+      source: demo
+      trigger:
+        branches:
+          include:
+            - main
+
+pool:
+  vmImage: ubuntu-latest
+
+variables:
+  azureSubscription: azure-subscription
+  kubernetesServiceConnection: aks-connection
+  keyVaultName: kvportfolio81785
+  imageTag: $(resources.pipeline.ci.runID)
+  mailSecretName: portfolio-mail
+
+stages:
+  - stage: Staging
+    displayName: Deploy staging
+    jobs:
+      - deployment: DeployStaging
+        environment: staging
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+
+                - task: AzureKeyVault@2
+                  displayName: Read mail secrets from Key Vault
+                  inputs:
+                    azureSubscription: $(azureSubscription)
+                    KeyVaultName: $(keyVaultName)
+                    SecretsFilter: smtp-host,smtp-port,smtp-user,smtp-pass,mail-to
+                    RunAsPreJob: false
+
+                - task: Kubernetes@1
+                  displayName: Connect to AKS
+                  inputs:
+                    connectionType: kubernetesServiceConnection
+                    kubernetesServiceEndpoint: $(kubernetesServiceConnection)
+                    command: login
+
+                - bash: |
+                    set -euo pipefail
+                    kubectl create secret generic "$(mailSecretName)" \
+                      --namespace staging \
+                      --from-literal=SMTP_HOST="$SMTP_HOST" \
+                      --from-literal=SMTP_PORT="$SMTP_PORT" \
+                      --from-literal=SMTP_USER="$SMTP_USER" \
+                      --from-literal=SMTP_PASS="$SMTP_PASS" \
+                      --from-literal=MAIL_TO="$MAIL_TO" \
+                      --dry-run=client -o yaml | kubectl apply -f -
+                  displayName: Write staging mail secret
+                  env:
+                    SMTP_HOST: $(smtp-host)
+                    SMTP_PORT: $(smtp-port)
+                    SMTP_USER: $(smtp-user)
+                    SMTP_PASS: $(smtp-pass)
+                    MAIL_TO: $(mail-to)
+
+                - task: HelmDeploy@0
+                  displayName: Helm upgrade staging
+                  inputs:
+                    connectionType: Kubernetes Service Connection
+                    kubernetesServiceConnection: $(kubernetesServiceConnection)
+                    namespace: staging
+                    command: upgrade
+                    chartType: FilePath
+                    chartPath: helm/portfolio
+                    releaseName: portfolio
+                    install: true
+                    waitForExecution: true
+                    arguments: --set image.tag=$(imageTag) --set mailSecretName=$(mailSecretName)
+
+                - bash: kubectl rollout status deployment/portfolio --namespace staging --timeout=180s
+                  displayName: Wait for staging rollout
+
+  - stage: Production
+    displayName: Deploy production
+    dependsOn: Staging
+    jobs:
+      - deployment: DeployProduction
+        environment: production
+        strategy:
+          runOnce:
+            deploy:
+              steps:
+                - checkout: self
+
+                - task: AzureKeyVault@2
+                  displayName: Read mail secrets from Key Vault
+                  inputs:
+                    azureSubscription: $(azureSubscription)
+                    KeyVaultName: $(keyVaultName)
+                    SecretsFilter: smtp-host,smtp-port,smtp-user,smtp-pass,mail-to
+                    RunAsPreJob: false
+
+                - task: Kubernetes@1
+                  displayName: Connect to AKS
+                  inputs:
+                    connectionType: kubernetesServiceConnection
+                    kubernetesServiceEndpoint: $(kubernetesServiceConnection)
+                    command: login
+
+                - bash: |
+                    set -euo pipefail
+                    kubectl create secret generic "$(mailSecretName)" \
+                      --namespace production \
+                      --from-literal=SMTP_HOST="$SMTP_HOST" \
+                      --from-literal=SMTP_PORT="$SMTP_PORT" \
+                      --from-literal=SMTP_USER="$SMTP_USER" \
+                      --from-literal=SMTP_PASS="$SMTP_PASS" \
+                      --from-literal=MAIL_TO="$MAIL_TO" \
+                      --dry-run=client -o yaml | kubectl apply -f -
+                  displayName: Write production mail secret
+                  env:
+                    SMTP_HOST: $(smtp-host)
+                    SMTP_PORT: $(smtp-port)
+                    SMTP_USER: $(smtp-user)
+                    SMTP_PASS: $(smtp-pass)
+                    MAIL_TO: $(mail-to)
+
+                - task: HelmDeploy@0
+                  displayName: Helm upgrade production
+                  inputs:
+                    connectionType: Kubernetes Service Connection
+                    kubernetesServiceConnection: $(kubernetesServiceConnection)
+                    namespace: production
+                    command: upgrade
+                    chartType: FilePath
+                    chartPath: helm/portfolio
+                    releaseName: portfolio
+                    install: true
+                    waitForExecution: true
+                    arguments: --set image.tag=$(imageTag) --set mailSecretName=$(mailSecretName)
+
+                - bash: kubectl rollout status deployment/portfolio --namespace production --timeout=180s
+                  displayName: Wait for production rollout

@@ -20,6 +20,9 @@ spec:
       containers:
         - name: portfolio
           image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          envFrom:
+            - secretRef:
+                name: {{ .Values.mailSecretName }}
           ports:
             - containerPort: {{ .Values.service.targetPort }}
           readinessProbe:
