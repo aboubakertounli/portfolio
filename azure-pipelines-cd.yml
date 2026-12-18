@@ -7,7 +7,7 @@ trigger: none
 resources:
   pipelines:
     - pipeline: ci
-      source: demo
+      source: portfolio-ci
       trigger:
         branches:
           include:
